@@ -15,9 +15,11 @@ struct PixelCanvasView: UIViewRepresentable {
     let showGrid: Bool
     let pencilOnly: Bool
     let fitRequest: Int
+    /// Height of the bar floating over the top of the canvas, below the status bar.
+    let topBarHeight: CGFloat
 
     func makeUIView(context: Context) -> CanvasHostView {
-        CanvasHostView(model: model)
+        CanvasHostView(model: model, topBarHeight: topBarHeight)
     }
 
     func updateUIView(_ view: CanvasHostView, context: Context) {
@@ -37,6 +39,7 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
     let model: EditorModel
     private let scrollView = UIScrollView()
     private let contentView: CanvasContentView
+    private let topBarHeight: CGFloat
     private var didInitialFit = false
     private var renderScheduled = false
 
@@ -45,8 +48,9 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
         didSet { contentView.pencilOnly = pencilOnly }
     }
 
-    init(model: EditorModel) {
+    init(model: EditorModel, topBarHeight: CGFloat) {
         self.model = model
+        self.topBarHeight = topBarHeight
         self.contentView = CanvasContentView(model: model)
         super.init(frame: .zero)
 
@@ -102,6 +106,17 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
         centerContent()
     }
 
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
+    /// The part of the view not covered by the status bar, top bar or home indicator.
+    private var openArea: CGRect {
+        bounds.inset(by: UIEdgeInsets(top: safeAreaInsets.top + topBarHeight, left: 0,
+                                      bottom: safeAreaInsets.bottom, right: 0))
+    }
+
     // MARK: Rendering
 
     /// Redraws at most once per run loop pass, however many changes arrive.
@@ -125,7 +140,7 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
         let size = contentView.bounds.size
         guard size.width > 0, size.height > 0 else { return 1 }
         let margin: CGFloat = 40
-        return max(0.01, min((bounds.width - margin) / size.width, (bounds.height - margin) / size.height))
+        return max(0.01, min((openArea.width - margin) / size.width, (openArea.height - margin) / size.height))
     }
 
     private func updateZoomLimits() {
@@ -145,9 +160,11 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
 
     private func centerContent() {
         let content = scrollView.contentSize
-        let insetX = max(0, (scrollView.bounds.width - content.width) / 2)
-        let insetY = max(0, (scrollView.bounds.height - content.height) / 2)
-        scrollView.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
+        let open = openArea
+        let insetX = max(0, (open.width - content.width) / 2)
+        let insetY = max(0, (open.height - content.height) / 2)
+        scrollView.contentInset = UIEdgeInsets(top: open.minY + insetY, left: insetX,
+                                               bottom: bounds.maxY - open.maxY + insetY, right: insetX)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
