@@ -51,6 +51,20 @@ struct Selection: Equatable {
     var floating: PixelCanvas?
 }
 
+/// What the current tool would do at the spot the Pencil is hovering over.
+enum HoverPreview {
+    /// These pixels would be painted.
+    case paint(PixelRect, PixelColor)
+    /// These pixels would be erased.
+    case erase(PixelRect)
+    /// This pixel's color would be picked. The color is nil where the canvas is transparent.
+    case pick(PixelRect, PixelColor?)
+    /// A new selection would start at this pixel.
+    case select(PixelRect)
+    /// This corner of the selection would be dragged (a point on the pixel grid).
+    case handle(PixelPoint)
+}
+
 @MainActor
 @Observable
 final class EditorModel {
@@ -171,6 +185,32 @@ final class EditorModel {
 
     private func notifyDisplay() {
         onDisplayChange?()
+    }
+
+    // MARK: Hover
+
+    /// What touching down at this location would do, or nil if there is nothing to show.
+    func hoverPreview(at location: CGPoint) -> HoverPreview? {
+        let p = pixel(location)
+        if tool == .select, let current = selection {
+            if let handle = cornerHandle(near: location, in: current.rect) { return .handle(handle.corner) }
+            if current.rect.contains(p) { return nil }
+        }
+        guard canvas.contains(p.x, p.y) else { return nil }
+        let single = PixelRect(x: p.x, y: p.y, width: 1, height: 1)
+        switch tool {
+        case .pen, .eraser:
+            let stamp = PixelCanvas.stampRect(p, size: brushSize)
+            guard let r = stamp.clamped(width: canvas.width, height: canvas.height) else { return nil }
+            return tool == .eraser || color.a == 0 ? .erase(r) : .paint(r, color)
+        case .line, .rectangle, .ellipse, .bucket:
+            return .paint(single, color)
+        case .eyedropper:
+            let picked = canvas.color(at: p.x, p.y)
+            return .pick(single, picked.a > 0 ? picked : nil)
+        case .select:
+            return .select(single)
+        }
     }
 
     // MARK: Touches (positions are in canvas pixels, fractional)
@@ -342,7 +382,7 @@ final class EditorModel {
     private func selectionBegan(at location: CGPoint) {
         let p = pixel(location)
         if let current = selection {
-            if let anchor = cornerAnchor(near: location, in: current.rect) {
+            if let anchor = cornerHandle(near: location, in: current.rect)?.anchor {
                 liftSelectionIfNeeded()
                 selectionDrag = .resizing(anchor: anchor)
                 return
@@ -386,8 +426,9 @@ final class EditorModel {
         selectionDrag = .none
     }
 
-    /// The fixed opposite corner, if the location is on one of the four corner handles.
-    private func cornerAnchor(near location: CGPoint, in r: PixelRect) -> PixelPoint? {
+    /// The corner handle at the location, if any: its grid position, and the opposite
+    /// corner pixel, which stays fixed while the handle is dragged.
+    private func cornerHandle(near location: CGPoint, in r: PixelRect) -> (corner: PixelPoint, anchor: PixelPoint)? {
         let left = Double(r.x)
         let top = Double(r.y)
         let right = Double(r.x + r.width)
@@ -398,14 +439,14 @@ final class EditorModel {
             (left, bottom, PixelPoint(x: r.maxX, y: r.y)),
             (right, bottom, PixelPoint(x: r.x, y: r.y)),
         ]
-        var best: (distance: Double, anchor: PixelPoint)?
+        var best: (distance: Double, corner: PixelPoint, anchor: PixelPoint)?
         for (cx, cy, anchor) in corners {
             let distance = hypot(Double(location.x) - cx, Double(location.y) - cy)
             if distance <= handleRadius, distance < (best?.distance ?? .infinity) {
-                best = (distance, anchor)
+                best = (distance, PixelPoint(x: Int(cx), y: Int(cy)), anchor)
             }
         }
-        return best?.anchor
+        return best.map { ($0.corner, $0.anchor) }
     }
 
     /// Moves the selected pixels off the canvas so they can be moved or transformed.

@@ -102,12 +102,18 @@ struct PixelCanvas: Equatable, Sendable {
 
     // MARK: Drawing
 
+    /// The size × size square of pixels a brush covers when centered on the point.
+    static func stampRect(_ p: PixelPoint, size: Int) -> PixelRect {
+        let offset = -(size - 1) / 2
+        return PixelRect(x: p.x + offset, y: p.y + offset, width: size, height: size)
+    }
+
     /// Paints a size × size square centered on the point.
     mutating func stamp(_ p: PixelPoint, size: Int, color: PixelColor) {
-        let offset = -(size - 1) / 2
-        for dy in 0..<size {
-            for dx in 0..<size {
-                set(p.x + offset + dx, p.y + offset + dy, color)
+        let r = PixelCanvas.stampRect(p, size: size)
+        for y in r.y..<(r.y + r.height) {
+            for x in r.x..<(r.x + r.width) {
+                set(x, y, color)
             }
         }
     }

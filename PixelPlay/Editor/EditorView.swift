@@ -42,7 +42,10 @@ struct EditorView: View {
                                     showGrid: model.showGrid,
                                     pencilOnly: pencilOnly,
                                     fitRequest: model.fitRequest,
-                                    topBarHeight: EditorTopBar.height)
+                                    topBarHeight: EditorTopBar.height,
+                                    tool: model.tool,
+                                    brushSize: model.brushSize,
+                                    color: model.color)
                         .ignoresSafeArea(.container, edges: .vertical)
                     ToolOptionsBar(model: model)
                         .padding(.top, EditorTopBar.height + 8)
