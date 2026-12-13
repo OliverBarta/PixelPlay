@@ -47,6 +47,10 @@ struct EditorView: View {
                     ToolOptionsBar(model: model)
                         .padding(.top, EditorTopBar.height + 8)
                 }
+                .overlay(alignment: .bottomLeading) {
+                    BrushSizeControl(model: model)
+                        .padding(12)
+                }
                 Divider()
                     .padding(.top, EditorTopBar.height)
                 ColorPanel(model: model, showPicker: $showColorPicker)
@@ -144,31 +148,31 @@ struct EditorView: View {
 struct EditorTopBar: View {
     static let height: CGFloat = 56
 
-    @Bindable var model: EditorModel
+    let model: EditorModel
     let name: String
     let onClose: () -> Void
     let onRename: () -> Void
     let onExport: (Int) -> Void
 
     var body: some View {
-        // Use the roomy layout if it fits, then the compact one, and scroll on the narrowest screens.
+        // Use the roomiest layout that fits, and scroll on the narrowest screens.
         ViewThatFits(in: .horizontal) {
-            row(compact: false)
-            row(compact: true)
+            row(compact: false, nameWidth: 260)
+            row(compact: true, nameWidth: 180)
+            row(compact: true, nameWidth: 82)
             ScrollView(.horizontal, showsIndicators: false) {
-                row(compact: true)
+                row(compact: true, nameWidth: 82)
             }
             .scrollClipDisabled()
         }
         .frame(height: Self.height)
     }
 
-    private func row(compact: Bool) -> some View {
+    private func row(compact: Bool, nameWidth: CGFloat) -> some View {
         HStack(spacing: 8) {
             backButton
-            titleBox(compact: compact)
+            titleBox(compact: compact, nameWidth: nameWidth)
             tools(compact: compact)
-            sizeSlider(compact: compact)
             Spacer(minLength: 0)
             actions(compact: compact)
         }
@@ -187,13 +191,14 @@ struct EditorTopBar: View {
         .accessibilityLabel("Back to Gallery")
     }
 
-    private func titleBox(compact: Bool) -> some View {
+    private func titleBox(compact: Bool, nameWidth: CGFloat) -> some View {
         HStack(spacing: 8) {
             Button(action: onRename) {
                 Text(name)
                     .font(.headline)
                     .lineLimit(1)
-                    .frame(maxWidth: compact ? 82 : 160)
+                    .frame(maxWidth: nameWidth)
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(height: 44)
                     .contentShape(Rectangle())
             }
@@ -233,39 +238,6 @@ struct EditorTopBar: View {
         .barGlass()
     }
 
-    private func sizeSlider(compact: Bool) -> some View {
-        HStack(spacing: 6) {
-            Slider(value: brushSizeValue, in: Self.brushBounds)
-                .frame(width: compact ? 74 : 130)
-                .accessibilityLabel("Brush size")
-                .accessibilityValue("\(model.brushSize) pixels")
-                .accessibilityAdjustableAction { direction in
-                    let range = EditorModel.brushRange
-                    switch direction {
-                    case .increment: model.brushSize = min(model.brushSize + 1, range.upperBound)
-                    case .decrement: model.brushSize = max(model.brushSize - 1, range.lowerBound)
-                    @unknown default: break
-                    }
-                }
-            Text("\(model.brushSize) px")
-                .font(.caption.monospacedDigit())
-                .lineLimit(1)
-                .frame(width: 34, alignment: .trailing)
-                .accessibilityHidden(true)
-        }
-        .opacity(model.tool.usesBrushSize ? 1 : 0.35)
-        .padding(.horizontal, compact ? 8 : 14)
-        .frame(height: 44)
-        .barGlass()
-    }
-
-    private static let brushBounds = Double(EditorModel.brushRange.lowerBound)...Double(EditorModel.brushRange.upperBound)
-
-    private var brushSizeValue: Binding<Double> {
-        Binding(get: { Double(model.brushSize) },
-                set: { model.brushSize = Int($0.rounded()) })
-    }
-
     private func actions(compact: Bool) -> some View {
         HStack(spacing: 0) {
             Button { model.undo() } label: { icon("arrow.uturn.backward", compact: compact) }
@@ -301,6 +273,83 @@ struct EditorTopBar: View {
             .font(.system(size: compact ? 17 : 19))
             .frame(width: compact ? 32 : 40, height: 44)
             .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Brush size
+
+/// The glass brush size slider that floats in the bottom left corner of the canvas.
+struct BrushSizeControl: View {
+    @Bindable var model: EditorModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("\(model.brushSize) px")
+                .font(.caption.monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.top, 16)
+                .padding(.bottom, 4)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture {} // Keeps taps on the label from moving the slider.
+                .accessibilityHidden(true)
+            VerticalSizeSlider(value: $model.brushSize, range: EditorModel.brushRange)
+                .frame(height: 140)
+        }
+        .opacity(model.tool.usesBrushSize ? 1 : 0.35)
+        .padding(.bottom, 8)
+        .frame(width: 48)
+        .contentShape(Capsule())
+        .barGlass()
+    }
+}
+
+/// A tall slider for brush size. Up is bigger.
+struct VerticalSizeSlider: View {
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+
+    var body: some View {
+        GeometryReader { geo in
+            let thumb: CGFloat = 28
+            let usable = max(geo.size.height - thumb, 1)
+            let span = CGFloat(range.upperBound - range.lowerBound)
+            let fraction = span > 0 ? CGFloat(value - range.lowerBound) / span : 0
+            ZStack(alignment: .top) {
+                Capsule()
+                    .fill(Color(.systemFill))
+                    .frame(width: 8)
+                    .padding(.vertical, thumb / 2)
+                    .frame(maxHeight: .infinity)
+                Circle()
+                    .fill(Color.white)
+                    .overlay(Circle().strokeBorder(Color(.separator)))
+                    .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                    .frame(width: thumb, height: thumb)
+                    .offset(y: (1 - fraction) * usable)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        let f = 1 - (gesture.location.y - thumb / 2) / usable
+                        let clamped = min(max(f, 0), 1)
+                        value = range.lowerBound + Int((clamped * span).rounded())
+                    }
+            )
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Brush size")
+        .accessibilityValue("\(value) pixels")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: value = min(value + 1, range.upperBound)
+            case .decrement: value = max(value - 1, range.lowerBound)
+            @unknown default: break
+            }
+        }
     }
 }
 
