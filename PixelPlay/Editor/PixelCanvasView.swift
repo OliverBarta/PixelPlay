@@ -35,6 +35,8 @@ struct PixelCanvasView: UIViewRepresentable {
 final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate {
     /// Size of one canvas pixel, in points, at zoom scale 1.
     static let pointsPerPixel: CGFloat = 16
+    /// Width covered by the floating brush size slider, including its padding.
+    private static let sliderClearance: CGFloat = 72
 
     let model: EditorModel
     private let scrollView = UIScrollView()
@@ -163,7 +165,11 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
         let open = openArea
         let insetX = max(0, (open.width - content.width) / 2)
         let insetY = max(0, (open.height - content.height) / 2)
-        scrollView.contentInset = UIEdgeInsets(top: open.minY + insetY, left: insetX,
+        // When the canvas runs under the brush size slider, allow panning far enough
+        // right to bring its left edge out from beneath it.
+        let underSlider = content.width > open.width || content.height > open.height
+        let left = underSlider ? max(insetX, Self.sliderClearance) : insetX
+        scrollView.contentInset = UIEdgeInsets(top: open.minY + insetY, left: left,
                                                bottom: bounds.maxY - open.maxY + insetY, right: insetX)
     }
 
