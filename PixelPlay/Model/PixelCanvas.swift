@@ -102,18 +102,37 @@ struct PixelCanvas: Equatable, Sendable {
 
     // MARK: Drawing
 
-    /// The size × size square of pixels a brush covers when centered on the point.
-    static func stampRect(_ p: PixelPoint, size: Int) -> PixelRect {
+    /// The pixels a round brush covers when centered on the point, as one strip per row from
+    /// top to bottom. Painting and the hover preview both use this, so they always match.
+    static func brushRows(at p: PixelPoint, size: Int) -> [PixelRect] {
+        let insets = size < cachedBrushInsets.count ? cachedBrushInsets[size] : brushInsets(size: size)
         let offset = -(size - 1) / 2
-        return PixelRect(x: p.x + offset, y: p.y + offset, width: size, height: size)
+        return insets.enumerated().map { row, inset in
+            PixelRect(x: p.x + offset + inset, y: p.y + offset + row, width: size - 2 * inset, height: 1)
+        }
     }
 
-    /// Paints a size × size square centered on the point.
+    private static let cachedBrushInsets = (0...16).map { brushInsets(size: $0) }
+
+    /// How many pixels are left out at each end of every row to make a size × size box round.
+    private static func brushInsets(size: Int) -> [Int] {
+        // A pixel is in when its center is inside the circle. Distances are doubled to stay whole.
+        // At size 3 that would keep the corners, so the limit is tighter to make a plus shape.
+        let limit = size == 3 ? 7 : size * size
+        return (0..<size).map { row in
+            let dy = 2 * row + 1 - size
+            return (0..<size).first { column in
+                let dx = 2 * column + 1 - size
+                return dx * dx + dy * dy <= limit
+            } ?? 0
+        }
+    }
+
+    /// Paints a round dot, `size` pixels across, centered on the point.
     mutating func stamp(_ p: PixelPoint, size: Int, color: PixelColor) {
-        let r = PixelCanvas.stampRect(p, size: size)
-        for y in r.y..<(r.y + r.height) {
+        for r in PixelCanvas.brushRows(at: p, size: size) {
             for x in r.x..<(r.x + r.width) {
-                set(x, y, color)
+                set(x, r.y, color)
             }
         }
     }

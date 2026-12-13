@@ -391,32 +391,43 @@ final class CanvasContentView: UIView {
             return
         }
 
-        let rect: CGRect
+        let path: CGPath
         var fill: UIColor?
         switch preview {
-        case .paint(let r, let color):
-            rect = viewRect(r)
+        case .paint(let rows, let color):
+            path = outline(of: rows)
             fill = color.uiColor.withAlphaComponent(CGFloat(color.a) / 255 * 0.5)
-        case .erase(let r):
-            rect = viewRect(r)
+        case .erase(let rows):
+            path = outline(of: rows)
             fill = UIColor.white.withAlphaComponent(0.6)
         case .pick(let r, let color):
-            rect = viewRect(r)
-            if let color { showSwatch(color, beside: rect) }
+            path = outline(of: [r])
+            if let color { showSwatch(color, beside: viewRect(r)) }
         case .select(let r):
-            rect = viewRect(r)
+            path = outline(of: [r])
         case .handle(let corner):
             let size = 22 / zoomScale
-            rect = CGRect(x: CGFloat(corner.x) * P - size / 2, y: CGFloat(corner.y) * P - size / 2,
-                          width: size, height: size)
+            path = CGPath(rect: CGRect(x: CGFloat(corner.x) * P - size / 2, y: CGFloat(corner.y) * P - size / 2,
+                                       width: size, height: size), transform: nil)
             fill = UIColor.systemBlue.withAlphaComponent(0.5)
         }
-        let path = UIBezierPath(rect: rect).cgPath
         hoverHaloLayer.path = path
         hoverHaloLayer.fillColor = fill?.cgColor
         hoverHaloLayer.lineWidth = 3 / zoomScale
         hoverLineLayer.path = path
         hoverLineLayer.lineWidth = 1 / zoomScale
+    }
+
+    /// The stepped outline around a stack of pixel rows: down the right side, then up the left.
+    private func outline(of rows: [PixelRect]) -> CGPath {
+        let rects = rows.map(viewRect)
+        let right = rects.flatMap { [CGPoint(x: $0.maxX, y: $0.minY), CGPoint(x: $0.maxX, y: $0.maxY)] }
+        let left = rects.reversed().flatMap { [CGPoint(x: $0.minX, y: $0.maxY), CGPoint(x: $0.minX, y: $0.minY)] }
+        let path = CGMutablePath()
+        guard !rects.isEmpty else { return path }
+        path.addLines(between: right + left)
+        path.closeSubpath()
+        return path
     }
 
     private func viewRect(_ r: PixelRect) -> CGRect {

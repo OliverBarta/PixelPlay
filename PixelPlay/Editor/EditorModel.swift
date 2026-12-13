@@ -53,10 +53,10 @@ struct Selection: Equatable {
 
 /// What the current tool would do at the spot the Pencil is hovering over.
 enum HoverPreview {
-    /// These pixels would be painted.
-    case paint(PixelRect, PixelColor)
-    /// These pixels would be erased.
-    case erase(PixelRect)
+    /// These pixels would be painted, given as one strip per row from top to bottom.
+    case paint([PixelRect], PixelColor)
+    /// These pixels would be erased, given the same way.
+    case erase([PixelRect])
     /// This pixel's color would be picked. The color is nil where the canvas is transparent.
     case pick(PixelRect, PixelColor?)
     /// A new selection would start at this pixel.
@@ -200,11 +200,11 @@ final class EditorModel {
         let single = PixelRect(x: p.x, y: p.y, width: 1, height: 1)
         switch tool {
         case .pen, .eraser:
-            let stamp = PixelCanvas.stampRect(p, size: brushSize)
-            guard let r = stamp.clamped(width: canvas.width, height: canvas.height) else { return nil }
-            return tool == .eraser || color.a == 0 ? .erase(r) : .paint(r, color)
+            let rows = PixelCanvas.brushRows(at: p, size: brushSize)
+                .compactMap { $0.clamped(width: canvas.width, height: canvas.height) }
+            return tool == .eraser || color.a == 0 ? .erase(rows) : .paint(rows, color)
         case .line, .rectangle, .ellipse, .bucket:
-            return .paint(single, color)
+            return .paint([single], color)
         case .eyedropper:
             let picked = canvas.color(at: p.x, p.y)
             return .pick(single, picked.a > 0 ? picked : nil)
