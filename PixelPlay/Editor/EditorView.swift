@@ -2,8 +2,8 @@
 //  EditorView.swift
 //  PixelPlay
 //
-//  The drawing screen: top bar, tools on the left, canvas in the middle,
-//  colors on the right. Changes autosave.
+//  The drawing screen: the canvas with a see-through bar of buttons floating
+//  over it, and colors on the right. Changes autosave.
 //
 
 import Foundation
@@ -35,25 +35,36 @@ struct EditorView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            Divider()
+        ZStack(alignment: .top) {
             HStack(spacing: 0) {
-                ToolPanel(model: model)
-                    .frame(width: 84)
-                Divider()
                 ZStack(alignment: .top) {
                     PixelCanvasView(model: model,
                                     showGrid: model.showGrid,
                                     pencilOnly: pencilOnly,
-                                    fitRequest: model.fitRequest)
+                                    fitRequest: model.fitRequest,
+                                    topBarHeight: EditorTopBar.height,
+                                    tool: model.tool,
+                                    brushSize: model.brushSize,
+                                    color: model.color)
+                        .ignoresSafeArea(.container, edges: .vertical)
                     ToolOptionsBar(model: model)
-                        .padding(.top, 12)
+                        .padding(.top, EditorTopBar.height + 8)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    BrushSizeControl(model: model)
+                        .padding(12)
                 }
                 Divider()
+                    .padding(.top, EditorTopBar.height)
                 ColorPanel(model: model, showPicker: $showColorPicker)
                     .frame(width: 100)
+                    .padding(.top, EditorTopBar.height)
             }
+            EditorTopBar(model: model,
+                         name: drawing.name,
+                         onClose: close,
+                         onRename: startRename,
+                         onExport: export(scale:))
         }
         .background(Color(.systemBackground))
         .onAppear {
@@ -79,86 +90,17 @@ struct EditorView: View {
         }
     }
 
-    // MARK: Top bar
-
-    private var topBar: some View {
-        HStack(spacing: 18) {
-            Button {
-                close()
-            } label: {
-                Label("Gallery", systemImage: "chevron.left")
-            }
-            .labelStyle(.titleAndIcon)
-
-            Spacer()
-
-            Button {
-                renameText = drawing.name
-                showRename = true
-            } label: {
-                HStack(spacing: 6) {
-                    Text(drawing.name)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Image(systemName: "pencil")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .buttonStyle(.plain)
-
-            Text("\(drawing.width) × \(drawing.height)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            Button {
-                model.undo()
-            } label: {
-                Label("Undo", systemImage: "arrow.uturn.backward")
-            }
-            .disabled(!model.canUndo)
-
-            Button {
-                model.redo()
-            } label: {
-                Label("Redo", systemImage: "arrow.uturn.forward")
-            }
-            .disabled(!model.canRedo)
-
-            Button {
-                model.showGrid.toggle()
-            } label: {
-                Label("Grid", systemImage: model.showGrid ? "square.grid.3x3.fill" : "square.grid.3x3")
-            }
-
-            Button {
-                model.fitRequest += 1
-            } label: {
-                Label("Fit to Screen", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
-
-            Menu {
-                ForEach([1, 4, 8, 16], id: \.self) { scale in
-                    Button("PNG at \(scale)× size") { export(scale: scale) }
-                }
-            } label: {
-                Label("Export", systemImage: "square.and.arrow.up")
-            }
-        }
-        .labelStyle(.iconOnly)
-        .font(.title3)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-    }
-
     // MARK: Actions
 
     private func close() {
         model.commitSelection()
         saveNow()
         dismiss()
+    }
+
+    private func startRename() {
+        renameText = drawing.name
+        showRename = true
     }
 
     private func applyRename() {
@@ -203,57 +145,166 @@ struct EditorView: View {
     }
 }
 
-// MARK: - Tool panel
+// MARK: - Top bar
 
-struct ToolPanel: View {
-    @Bindable var model: EditorModel
+/// A row of glass buttons that floats over the canvas. It has no background of its own.
+struct EditorTopBar: View {
+    static let height: CGFloat = 56
+
+    let model: EditorModel
+    let name: String
+    let onClose: () -> Void
+    let onRename: () -> Void
+    let onExport: (Int) -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
+        // Use the roomiest layout that fits, and scroll on the narrowest screens.
+        ViewThatFits(in: .horizontal) {
+            row(compact: false, nameWidth: 260)
+            row(compact: true, nameWidth: 180)
+            row(compact: true, nameWidth: 82)
+            ScrollView(.horizontal, showsIndicators: false) {
+                row(compact: true, nameWidth: 82)
+            }
+            .scrollClipDisabled()
+        }
+        .frame(height: Self.height)
+    }
+
+    private func row(compact: Bool, nameWidth: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            backButton
+            titleBox(compact: compact, nameWidth: nameWidth)
+            tools(compact: compact)
+            Spacer(minLength: 0)
+            actions(compact: compact)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private var backButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "chevron.left")
+                .font(.title3.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .barGlass()
+        .accessibilityLabel("Back to Gallery")
+    }
+
+    private func titleBox(compact: Bool, nameWidth: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            Button(action: onRename) {
+                Text(name)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .frame(maxWidth: nameWidth)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Renames the drawing")
+
+            Text("\(model.canvasWidth) × \(model.canvasHeight)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+        .padding(.horizontal, compact ? 10 : 16)
+        .barGlass()
+    }
+
+    private func tools(compact: Bool) -> some View {
+        HStack(spacing: 0) {
             ForEach(Tool.allCases) { tool in
+                let selected = model.tool == tool
                 Button {
                     model.selectTool(tool)
                 } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: tool.symbol)
-                            .font(.system(size: 20))
-                            .frame(height: 24)
-                        Text(tool.title)
-                            .font(.system(size: 9))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                    .frame(width: 64, height: 50)
-                    .background {
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(model.tool == tool ? Color.accentColor.opacity(0.18) : Color.clear)
-                    }
-                    .foregroundStyle(model.tool == tool ? Color.accentColor : Color.primary)
+                    icon(tool.symbol, compact: compact)
+                        .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                        .background {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+                                .padding(.vertical, 5)
+                        }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tool.title)
-                .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
-
-            Divider()
-                .padding(.horizontal, 14)
-                .padding(.vertical, 4)
-
-            VStack(spacing: 6) {
-                Text("\(model.brushSize) px")
-                    .font(.caption.monospacedDigit())
-                VerticalSizeSlider(value: $model.brushSize, range: EditorModel.brushRange)
-                    .frame(width: 44)
-                    .frame(maxHeight: .infinity)
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(model.color.a == 0 ? Color.secondary : model.color.color)
-                    .frame(width: CGFloat(4 + model.brushSize * 2), height: CGFloat(4 + model.brushSize * 2))
-                    .frame(height: 40)
-            }
-            .opacity(model.tool.usesBrushSize ? 1 : 0.35)
-            .accessibilityElement(children: .combine)
         }
-        .padding(.vertical, 12)
+        .padding(.horizontal, compact ? 6 : 8)
+        .barGlass()
+    }
+
+    private func actions(compact: Bool) -> some View {
+        HStack(spacing: 0) {
+            Button { model.undo() } label: { icon("arrow.uturn.backward", compact: compact) }
+                .disabled(!model.canUndo)
+                .accessibilityLabel("Undo")
+            Button { model.redo() } label: { icon("arrow.uturn.forward", compact: compact) }
+                .disabled(!model.canRedo)
+                .accessibilityLabel("Redo")
+            Button { model.showGrid.toggle() } label: {
+                icon(model.showGrid ? "square.grid.3x3.fill" : "square.grid.3x3", compact: compact)
+            }
+            .accessibilityLabel("Grid")
+            Button { model.fitRequest += 1 } label: {
+                icon("arrow.up.left.and.arrow.down.right", compact: compact)
+            }
+            .accessibilityLabel("Fit to Screen")
+            Menu {
+                ForEach([1, 4, 8, 16], id: \.self) { scale in
+                    Button("PNG at \(scale)× size") { onExport(scale) }
+                }
+            } label: {
+                icon("square.and.arrow.up", compact: compact)
+            }
+            .accessibilityLabel("Export")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, compact ? 6 : 8)
+        .barGlass()
+    }
+
+    private func icon(_ symbol: String, compact: Bool) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: compact ? 17 : 19))
+            .frame(width: compact ? 32 : 40, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Brush size
+
+/// The glass brush size slider that floats in the bottom left corner of the canvas.
+struct BrushSizeControl: View {
+    @Bindable var model: EditorModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("\(model.brushSize) px")
+                .font(.caption.monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.top, 16)
+                .padding(.bottom, 4)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture {} // Keeps taps on the label from moving the slider.
+                .accessibilityHidden(true)
+            VerticalSizeSlider(value: $model.brushSize, range: EditorModel.brushRange)
+                .frame(height: 140)
+        }
+        .opacity(model.tool.usesBrushSize ? 1 : 0.35)
+        .padding(.bottom, 8)
+        .frame(width: 48)
+        .contentShape(Capsule())
+        .barGlass()
     }
 }
 
@@ -301,6 +352,19 @@ struct VerticalSizeSlider: View {
             case .decrement: value = max(value - 1, range.lowerBound)
             @unknown default: break
             }
+        }
+    }
+}
+
+private extension View {
+    /// Liquid Glass on iOS 26 and later, a blurred capsule before that.
+    @ViewBuilder
+    func barGlass() -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.1), radius: 6, y: 2)
         }
     }
 }
@@ -407,8 +471,10 @@ struct ColorPanel: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open color picker")
-            .popover(isPresented: $showPicker, arrowEdge: .leading) {
+            // This panel is at the right edge of the screen, so the picker has to open to its left.
+            .popover(isPresented: $showPicker, arrowEdge: .trailing) {
                 ColorPickerView(model: model)
+                    .presentationCompactAdaptation(.popover)
             }
 
             Text("#\(model.color.hexString)")

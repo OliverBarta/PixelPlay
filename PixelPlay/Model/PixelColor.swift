@@ -65,6 +65,10 @@ struct PixelColor: Hashable, Codable, Sendable {
               opacity: Double(a) / 255)
     }
 
+    var uiColor: UIColor {
+        UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: CGFloat(a) / 255)
+    }
+
     // MARK: HSV
 
     /// hue is in degrees (0...360); saturation, value and alpha are 0...1.

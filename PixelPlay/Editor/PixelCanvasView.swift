@@ -15,14 +15,21 @@ struct PixelCanvasView: UIViewRepresentable {
     let showGrid: Bool
     let pencilOnly: Bool
     let fitRequest: Int
+    /// Height of the bar floating over the top of the canvas, below the status bar.
+    let topBarHeight: CGFloat
+    // Passed in so the hover preview updates when any of them changes.
+    let tool: Tool
+    let brushSize: Int
+    let color: PixelColor
 
     func makeUIView(context: Context) -> CanvasHostView {
-        CanvasHostView(model: model)
+        CanvasHostView(model: model, topBarHeight: topBarHeight)
     }
 
     func updateUIView(_ view: CanvasHostView, context: Context) {
         view.pencilOnly = pencilOnly
         view.setGridVisible(showGrid)
+        view.refreshHover()
         if view.lastFitRequest != fitRequest {
             view.lastFitRequest = fitRequest
             view.zoomToFit(animated: true)
@@ -33,10 +40,13 @@ struct PixelCanvasView: UIViewRepresentable {
 final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate {
     /// Size of one canvas pixel, in points, at zoom scale 1.
     static let pointsPerPixel: CGFloat = 16
+    /// Width covered by the floating brush size slider, including its padding.
+    private static let sliderClearance: CGFloat = 72
 
     let model: EditorModel
     private let scrollView = UIScrollView()
     private let contentView: CanvasContentView
+    private let topBarHeight: CGFloat
     private var didInitialFit = false
     private var renderScheduled = false
 
@@ -45,8 +55,9 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
         didSet { contentView.pencilOnly = pencilOnly }
     }
 
-    init(model: EditorModel) {
+    init(model: EditorModel, topBarHeight: CGFloat) {
         self.model = model
+        self.topBarHeight = topBarHeight
         self.contentView = CanvasContentView(model: model)
         super.init(frame: .zero)
 
@@ -102,6 +113,17 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
         centerContent()
     }
 
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
+    /// The part of the view not covered by the status bar, top bar or home indicator.
+    private var openArea: CGRect {
+        bounds.inset(by: UIEdgeInsets(top: safeAreaInsets.top + topBarHeight, left: 0,
+                                      bottom: safeAreaInsets.bottom, right: 0))
+    }
+
     // MARK: Rendering
 
     /// Redraws at most once per run loop pass, however many changes arrive.
@@ -119,13 +141,17 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
         contentView.gridEnabled = visible
     }
 
+    func refreshHover() {
+        contentView.refreshHover()
+    }
+
     // MARK: Zoom
 
     private var fitScale: CGFloat {
         let size = contentView.bounds.size
         guard size.width > 0, size.height > 0 else { return 1 }
         let margin: CGFloat = 40
-        return max(0.01, min((bounds.width - margin) / size.width, (bounds.height - margin) / size.height))
+        return max(0.01, min((openArea.width - margin) / size.width, (openArea.height - margin) / size.height))
     }
 
     private func updateZoomLimits() {
@@ -145,9 +171,15 @@ final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDel
 
     private func centerContent() {
         let content = scrollView.contentSize
-        let insetX = max(0, (scrollView.bounds.width - content.width) / 2)
-        let insetY = max(0, (scrollView.bounds.height - content.height) / 2)
-        scrollView.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
+        let open = openArea
+        let insetX = max(0, (open.width - content.width) / 2)
+        let insetY = max(0, (open.height - content.height) / 2)
+        // When the canvas runs under the brush size slider, allow panning far enough
+        // right to bring its left edge out from beneath it.
+        let underSlider = content.width > open.width || content.height > open.height
+        let left = underSlider ? max(insetX, Self.sliderClearance) : insetX
+        scrollView.contentInset = UIEdgeInsets(top: open.minY + insetY, left: left,
+                                               bottom: bounds.maxY - open.maxY + insetY, right: insetX)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -179,13 +211,28 @@ final class CanvasContentView: UIView {
     private let model: EditorModel
     private let imageLayer = CALayer()
     private let gridLayer = CAShapeLayer()
+    /// The hover preview: a white outline with the fill, then a thin dark outline on top,
+    /// so it shows on any background.
+    private let hoverHaloLayer = CAShapeLayer()
+    private let hoverLineLayer = CAShapeLayer()
+    private let hoverSwatchLayer = CAShapeLayer()
     private let selectionLayer = CAShapeLayer()
     private let handleLayer = CAShapeLayer()
     private var zoomScale: CGFloat = 1
     private var activeTouch: UITouch?
     private var builtGridSize: CGSize = .zero
+    /// Where the Pencil or pointer is hovering, in this view's coordinates.
+    private var hoverLocation: CGPoint?
+    private lazy var hoverRecognizer = UIHoverGestureRecognizer(target: self, action: #selector(handleHover))
+    private lazy var defaultHoverTouchTypes = hoverRecognizer.allowedTouchTypes
 
-    var pencilOnly = false
+    var pencilOnly = false {
+        didSet {
+            guard pencilOnly != oldValue else { return }
+            let all = defaultHoverTouchTypes
+            hoverRecognizer.allowedTouchTypes = pencilOnly ? [NSNumber(value: UITouch.TouchType.pencil.rawValue)] : all
+        }
+    }
     var gridEnabled = true {
         didSet { updateGridVisibility() }
     }
@@ -206,6 +253,14 @@ final class CanvasContentView: UIView {
         gridLayer.fillColor = nil
         layer.addSublayer(gridLayer)
 
+        hoverHaloLayer.strokeColor = UIColor.white.cgColor
+        hoverLineLayer.strokeColor = UIColor.black.cgColor
+        hoverLineLayer.fillColor = nil
+        hoverSwatchLayer.strokeColor = UIColor.white.cgColor
+        layer.addSublayer(hoverHaloLayer)
+        layer.addSublayer(hoverLineLayer)
+        layer.addSublayer(hoverSwatchLayer)
+
         selectionLayer.strokeColor = UIColor.systemBlue.cgColor
         selectionLayer.fillColor = UIColor.systemBlue.withAlphaComponent(0.06).cgColor
         layer.addSublayer(selectionLayer)
@@ -213,6 +268,8 @@ final class CanvasContentView: UIView {
         handleLayer.strokeColor = UIColor.systemBlue.cgColor
         handleLayer.fillColor = UIColor.white.cgColor
         layer.addSublayer(handleLayer)
+
+        addGestureRecognizer(hoverRecognizer)
     }
 
     required init?(coder: NSCoder) {
@@ -223,7 +280,7 @@ final class CanvasContentView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for sublayer in [imageLayer, gridLayer, selectionLayer, handleLayer] {
+        for sublayer in [imageLayer, gridLayer, hoverHaloLayer, hoverLineLayer, hoverSwatchLayer, selectionLayer, handleLayer] {
             sublayer.frame = bounds
         }
         if builtGridSize != bounds.size {
@@ -238,6 +295,7 @@ final class CanvasContentView: UIView {
         imageLayer.contents = model.displayCanvas.makeCGImage()
         updateSelectionOverlay()
         CATransaction.commit()
+        refreshHover()
     }
 
     func zoomDidChange(_ scale: CGFloat) {
@@ -249,6 +307,7 @@ final class CanvasContentView: UIView {
         updateGridVisibility()
         updateSelectionOverlay()
         CATransaction.commit()
+        hideHover()
     }
 
     private func updateGridVisibility() {
@@ -300,6 +359,97 @@ final class CanvasContentView: UIView {
         handleLayer.lineWidth = 1.5 / zoomScale
     }
 
+    // MARK: Hover preview
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        switch recognizer.state {
+        case .began, .changed:
+            guard activeTouch == nil else { return }
+            hoverLocation = recognizer.location(in: self)
+            refreshHover()
+        default:
+            hideHover()
+        }
+    }
+
+    private func hideHover() {
+        hoverLocation = nil
+        refreshHover()
+    }
+
+    /// Redraws the preview for the current tool, size and color. Only touches the preview layers.
+    func refreshHover() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        hoverSwatchLayer.path = nil
+        guard let location = hoverLocation,
+              let preview = model.hoverPreview(at: CGPoint(x: location.x / P, y: location.y / P)) else {
+            hoverHaloLayer.path = nil
+            hoverLineLayer.path = nil
+            return
+        }
+
+        let path: CGPath
+        var fill: UIColor?
+        switch preview {
+        case .paint(let rows, let color):
+            path = outline(of: rows)
+            fill = color.uiColor.withAlphaComponent(CGFloat(color.a) / 255 * 0.5)
+        case .erase(let rows):
+            path = outline(of: rows)
+            fill = UIColor.white.withAlphaComponent(0.6)
+        case .pick(let r, let color):
+            path = outline(of: [r])
+            if let color { showSwatch(color, beside: viewRect(r)) }
+        case .select(let r):
+            path = outline(of: [r])
+        case .handle(let corner):
+            let size = 22 / zoomScale
+            path = CGPath(rect: CGRect(x: CGFloat(corner.x) * P - size / 2, y: CGFloat(corner.y) * P - size / 2,
+                                       width: size, height: size), transform: nil)
+            fill = UIColor.systemBlue.withAlphaComponent(0.5)
+        }
+        hoverHaloLayer.path = path
+        hoverHaloLayer.fillColor = fill?.cgColor
+        hoverHaloLayer.lineWidth = 3 / zoomScale
+        hoverLineLayer.path = path
+        hoverLineLayer.lineWidth = 1 / zoomScale
+    }
+
+    /// The stepped outline around a stack of pixel rows: down the right side, then up the left.
+    private func outline(of rows: [PixelRect]) -> CGPath {
+        let rects = rows.map(viewRect)
+        let right = rects.flatMap { [CGPoint(x: $0.maxX, y: $0.minY), CGPoint(x: $0.maxX, y: $0.maxY)] }
+        let left = rects.reversed().flatMap { [CGPoint(x: $0.minX, y: $0.maxY), CGPoint(x: $0.minX, y: $0.minY)] }
+        let path = CGMutablePath()
+        guard !rects.isEmpty else { return path }
+        path.addLines(between: right + left)
+        path.closeSubpath()
+        return path
+    }
+
+    private func viewRect(_ r: PixelRect) -> CGRect {
+        CGRect(x: CGFloat(r.x) * P, y: CGFloat(r.y) * P, width: CGFloat(r.width) * P, height: CGFloat(r.height) * P)
+    }
+
+    /// A chip of the color the eyedropper would pick, up and to the right of the pixel
+    /// (or on the other side near the canvas edge). It stays the same size at any zoom.
+    private func showSwatch(_ color: PixelColor, beside pixel: CGRect) {
+        let size = 32 / zoomScale
+        let gap = 8 / zoomScale
+        let x = pixel.maxX + gap + size <= bounds.maxX ? pixel.maxX + gap : pixel.minX - gap - size
+        let y = pixel.minY - gap - size >= bounds.minY ? pixel.minY - gap - size : pixel.maxY + gap
+        hoverSwatchLayer.path = UIBezierPath(roundedRect: CGRect(x: x, y: y, width: size, height: size),
+                                             cornerRadius: 6 / zoomScale).cgPath
+        hoverSwatchLayer.fillColor = color.uiColor.cgColor
+        hoverSwatchLayer.lineWidth = 3 / zoomScale
+        hoverSwatchLayer.shadowOpacity = 0.4
+        hoverSwatchLayer.shadowRadius = 3 / zoomScale
+        hoverSwatchLayer.shadowOffset = .zero
+    }
+
     // MARK: Touches
 
     private func canvasLocation(of touch: UITouch) -> CGPoint {
@@ -308,6 +458,7 @@ final class CanvasContentView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        hideHover()
         let touchCount = event?.allTouches?.count ?? touches.count
         if activeTouch != nil || touchCount > 1 {
             // More than one finger means zoom, pan or a tap gesture, not drawing.
