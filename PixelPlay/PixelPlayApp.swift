@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SwiftData
 
 @main
 struct PixelPlayApp: App {
@@ -13,5 +14,6 @@ struct PixelPlayApp: App {
         WindowGroup {
             ContentView()
         }
+        .modelContainer(for: [Folder.self, Drawing.self, SavedColor.self])
     }
 }

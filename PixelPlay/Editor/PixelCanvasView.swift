@@ -1,0 +1,357 @@
+//
+//  PixelCanvasView.swift
+//  PixelPlay
+//
+//  The zoomable drawing surface. UIKit handles the touches so that one finger
+//  or the Pencil draws while two fingers pinch, pan and tap.
+//
+
+import Foundation
+import SwiftUI
+import UIKit
+
+struct PixelCanvasView: UIViewRepresentable {
+    let model: EditorModel
+    let showGrid: Bool
+    let pencilOnly: Bool
+    let fitRequest: Int
+
+    func makeUIView(context: Context) -> CanvasHostView {
+        CanvasHostView(model: model)
+    }
+
+    func updateUIView(_ view: CanvasHostView, context: Context) {
+        view.pencilOnly = pencilOnly
+        view.setGridVisible(showGrid)
+        if view.lastFitRequest != fitRequest {
+            view.lastFitRequest = fitRequest
+            view.zoomToFit(animated: true)
+        }
+    }
+}
+
+final class CanvasHostView: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate {
+    /// Size of one canvas pixel, in points, at zoom scale 1.
+    static let pointsPerPixel: CGFloat = 16
+
+    let model: EditorModel
+    private let scrollView = UIScrollView()
+    private let contentView: CanvasContentView
+    private var didInitialFit = false
+    private var renderScheduled = false
+
+    var lastFitRequest = 0
+    var pencilOnly = false {
+        didSet { contentView.pencilOnly = pencilOnly }
+    }
+
+    init(model: EditorModel) {
+        self.model = model
+        self.contentView = CanvasContentView(model: model)
+        super.init(frame: .zero)
+
+        backgroundColor = .secondarySystemBackground
+
+        scrollView.delegate = self
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
+        scrollView.bouncesZoom = true
+        scrollView.contentInsetAdjustmentBehavior = .never
+        addSubview(scrollView)
+
+        let size = CGSize(width: CGFloat(model.canvasWidth) * Self.pointsPerPixel,
+                          height: CGFloat(model.canvasHeight) * Self.pointsPerPixel)
+        contentView.frame = CGRect(origin: .zero, size: size)
+        scrollView.addSubview(contentView)
+        scrollView.contentSize = size
+
+        let undoTap = UITapGestureRecognizer(target: self, action: #selector(handleUndoTap))
+        undoTap.numberOfTouchesRequired = 2
+        scrollView.addGestureRecognizer(undoTap)
+
+        let redoTap = UITapGestureRecognizer(target: self, action: #selector(handleRedoTap))
+        redoTap.numberOfTouchesRequired = 3
+        scrollView.addGestureRecognizer(redoTap)
+
+        let pencil = UIPencilInteraction()
+        pencil.delegate = self
+        addInteraction(pencil)
+
+        model.onDisplayChange = { [weak self] in
+            self?.scheduleRender()
+        }
+        contentView.render()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scrollView.frame = bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        updateZoomLimits()
+        if !didInitialFit {
+            didInitialFit = true
+            zoomToFit(animated: false)
+        }
+        centerContent()
+    }
+
+    // MARK: Rendering
+
+    /// Redraws at most once per run loop pass, however many changes arrive.
+    private func scheduleRender() {
+        guard !renderScheduled else { return }
+        renderScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.renderScheduled = false
+            self.contentView.render()
+        }
+    }
+
+    func setGridVisible(_ visible: Bool) {
+        contentView.gridEnabled = visible
+    }
+
+    // MARK: Zoom
+
+    private var fitScale: CGFloat {
+        let size = contentView.bounds.size
+        guard size.width > 0, size.height > 0 else { return 1 }
+        let margin: CGFloat = 40
+        return max(0.01, min((bounds.width - margin) / size.width, (bounds.height - margin) / size.height))
+    }
+
+    private func updateZoomLimits() {
+        let fit = fitScale
+        scrollView.minimumZoomScale = fit * 0.5
+        // Allow zooming in until one canvas pixel is 96 points wide.
+        scrollView.maximumZoomScale = max(fit * 2, 96 / Self.pointsPerPixel)
+    }
+
+    func zoomToFit(animated: Bool) {
+        guard bounds.width > 0 else { return }
+        updateZoomLimits()
+        scrollView.setZoomScale(fitScale, animated: animated)
+        centerContent()
+        contentView.zoomDidChange(scrollView.zoomScale)
+    }
+
+    private func centerContent() {
+        let content = scrollView.contentSize
+        let insetX = max(0, (scrollView.bounds.width - content.width) / 2)
+        let insetY = max(0, (scrollView.bounds.height - content.height) / 2)
+        scrollView.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        contentView
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerContent()
+        contentView.zoomDidChange(scrollView.zoomScale)
+    }
+
+    // MARK: Gestures
+
+    @objc private func handleUndoTap() {
+        model.undo()
+    }
+
+    @objc private func handleRedoTap() {
+        model.redo()
+    }
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        model.toggleEraser()
+    }
+}
+
+/// The canvas itself, plus the grid and selection overlays.
+final class CanvasContentView: UIView {
+    private let model: EditorModel
+    private let imageLayer = CALayer()
+    private let gridLayer = CAShapeLayer()
+    private let selectionLayer = CAShapeLayer()
+    private let handleLayer = CAShapeLayer()
+    private var zoomScale: CGFloat = 1
+    private var activeTouch: UITouch?
+    private var builtGridSize: CGSize = .zero
+
+    var pencilOnly = false
+    var gridEnabled = true {
+        didSet { updateGridVisibility() }
+    }
+
+    private var P: CGFloat { CanvasHostView.pointsPerPixel }
+
+    init(model: EditorModel) {
+        self.model = model
+        super.init(frame: .zero)
+        isMultipleTouchEnabled = true
+        backgroundColor = UIColor(patternImage: CanvasContentView.checkerImage(cell: CanvasHostView.pointsPerPixel))
+
+        imageLayer.magnificationFilter = .nearest
+        imageLayer.minificationFilter = .trilinear
+        layer.addSublayer(imageLayer)
+
+        gridLayer.strokeColor = UIColor.black.withAlphaComponent(0.18).cgColor
+        gridLayer.fillColor = nil
+        layer.addSublayer(gridLayer)
+
+        selectionLayer.strokeColor = UIColor.systemBlue.cgColor
+        selectionLayer.fillColor = UIColor.systemBlue.withAlphaComponent(0.06).cgColor
+        layer.addSublayer(selectionLayer)
+
+        handleLayer.strokeColor = UIColor.systemBlue.cgColor
+        handleLayer.fillColor = UIColor.white.cgColor
+        layer.addSublayer(handleLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for sublayer in [imageLayer, gridLayer, selectionLayer, handleLayer] {
+            sublayer.frame = bounds
+        }
+        if builtGridSize != bounds.size {
+            buildGridPath()
+        }
+        CATransaction.commit()
+    }
+
+    func render() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.contents = model.displayCanvas.makeCGImage()
+        updateSelectionOverlay()
+        CATransaction.commit()
+    }
+
+    func zoomDidChange(_ scale: CGFloat) {
+        zoomScale = max(scale, 0.0001)
+        model.handleRadius = Double(26 / (P * zoomScale))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gridLayer.lineWidth = 1 / zoomScale
+        updateGridVisibility()
+        updateSelectionOverlay()
+        CATransaction.commit()
+    }
+
+    private func updateGridVisibility() {
+        // Hide the grid when pixels are too small on screen for it to help.
+        gridLayer.isHidden = !(gridEnabled && P * zoomScale >= 6)
+    }
+
+    private func buildGridPath() {
+        builtGridSize = bounds.size
+        let path = UIBezierPath()
+        for x in 0...model.canvasWidth {
+            let px = CGFloat(x) * P
+            path.move(to: CGPoint(x: px, y: 0))
+            path.addLine(to: CGPoint(x: px, y: bounds.height))
+        }
+        for y in 0...model.canvasHeight {
+            let py = CGFloat(y) * P
+            path.move(to: CGPoint(x: 0, y: py))
+            path.addLine(to: CGPoint(x: bounds.width, y: py))
+        }
+        gridLayer.path = path.cgPath
+    }
+
+    private func updateSelectionOverlay() {
+        guard let selection = model.selection else {
+            selectionLayer.path = nil
+            handleLayer.path = nil
+            return
+        }
+        let r = CGRect(x: CGFloat(selection.rect.x) * P,
+                       y: CGFloat(selection.rect.y) * P,
+                       width: CGFloat(selection.rect.width) * P,
+                       height: CGFloat(selection.rect.height) * P)
+        selectionLayer.path = UIBezierPath(rect: r).cgPath
+        selectionLayer.lineWidth = 2 / zoomScale
+        selectionLayer.lineDashPattern = [NSNumber(value: Double(6 / zoomScale)), NSNumber(value: Double(4 / zoomScale))]
+
+        let handleSize = 14 / zoomScale
+        let handles = UIBezierPath()
+        let corners = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                       CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)]
+        for corner in corners {
+            handles.append(UIBezierPath(rect: CGRect(x: corner.x - handleSize / 2,
+                                                     y: corner.y - handleSize / 2,
+                                                     width: handleSize,
+                                                     height: handleSize)))
+        }
+        handleLayer.path = handles.cgPath
+        handleLayer.lineWidth = 1.5 / zoomScale
+    }
+
+    // MARK: Touches
+
+    private func canvasLocation(of touch: UITouch) -> CGPoint {
+        let point = touch.type == .pencil ? touch.preciseLocation(in: self) : touch.location(in: self)
+        return CGPoint(x: point.x / P, y: point.y / P)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let touchCount = event?.allTouches?.count ?? touches.count
+        if activeTouch != nil || touchCount > 1 {
+            // More than one finger means zoom, pan or a tap gesture, not drawing.
+            if activeTouch != nil {
+                activeTouch = nil
+                model.touchCancelled()
+            }
+            return
+        }
+        guard let touch = touches.first else { return }
+        if pencilOnly && touch.type != .pencil { return }
+        activeTouch = touch
+        model.touchBegan(at: canvasLocation(of: touch))
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        model.touchMoved(to: canvasLocation(of: touch))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        activeTouch = nil
+        model.touchEnded(at: canvasLocation(of: touch))
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        activeTouch = nil
+        model.touchCancelled()
+    }
+
+    // MARK: Checkerboard
+
+    private static func checkerImage(cell: CGFloat) -> UIImage {
+        let size = CGSize(width: cell * 2, height: cell * 2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor(white: 0.86, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: cell, height: cell))
+            context.fill(CGRect(x: cell, y: cell, width: cell, height: cell))
+        }
+    }
+}
