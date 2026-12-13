@@ -72,10 +72,14 @@ struct PixelCanvas: Equatable, Sendable {
     }
 
     init?(width: Int, height: Int, data: Data) {
-        guard width > 0, height > 0, data.count == width * height * 4 else { return nil }
+        self.init(width: width, height: height, bytes: [UInt8](data))
+    }
+
+    init?(width: Int, height: Int, bytes: [UInt8]) {
+        guard width > 0, height > 0, bytes.count == width * height * 4 else { return nil }
         self.width = width
         self.height = height
-        bytes = [UInt8](data)
+        self.bytes = bytes
     }
 
     var data: Data { Data(bytes) }

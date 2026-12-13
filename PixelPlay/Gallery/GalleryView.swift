@@ -127,8 +127,8 @@ struct GalleryGridView: View {
     private func withSheets<Content: View>(_ content: Content) -> some View {
         content
             .sheet(isPresented: $showCreate, onDismiss: openPendingDrawing) {
-                CreateDrawingSheet(suggestedName: suggestedName()) { name, width, height, background in
-                    createDrawing(name: name, width: width, height: height, background: background)
+                CreateDrawingSheet(suggestedName: suggestedName()) { name, canvas in
+                    createDrawing(name: name, canvas: canvas)
                 }
             }
             .fullScreenCover(item: $openDrawing) { drawing in
@@ -407,9 +407,8 @@ struct GalleryGridView: View {
         return "Untitled \(n)"
     }
 
-    private func createDrawing(name: String, width: Int, height: Int, background: PixelColor) {
-        let canvas = PixelCanvas(width: width, height: height, fill: background)
-        let drawing = Drawing(name: name, width: width, height: height,
+    private func createDrawing(name: String, canvas: PixelCanvas) {
+        let drawing = Drawing(name: name, width: canvas.width, height: canvas.height,
                               pixelData: canvas.data, thumbnailData: canvas.pngData())
         context.insert(drawing)
         drawing.folder = folder
