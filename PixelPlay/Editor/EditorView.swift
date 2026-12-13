@@ -471,8 +471,10 @@ struct ColorPanel: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open color picker")
-            .popover(isPresented: $showPicker, arrowEdge: .leading) {
+            // This panel is at the right edge of the screen, so the picker has to open to its left.
+            .popover(isPresented: $showPicker, arrowEdge: .trailing) {
                 ColorPickerView(model: model)
+                    .presentationCompactAdaptation(.popover)
             }
 
             Text("#\(model.color.hexString)")

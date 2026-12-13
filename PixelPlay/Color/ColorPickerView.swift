@@ -25,6 +25,19 @@ struct ColorPickerView: View {
     @State private var hexText = ""
 
     var body: some View {
+        // Scrolls only when the content doesn't fit, such as when the keyboard is up in landscape.
+        ScrollView {
+            content
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 380)
+        .onAppear {
+            original = model.color
+            load(model.color)
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             Picker("Mode", selection: $tab) {
                 Text("Palette").tag(0)
@@ -43,11 +56,6 @@ struct ColorPickerView: View {
             savedSection
         }
         .padding(20)
-        .frame(width: 380)
-        .onAppear {
-            original = model.color
-            load(model.color)
-        }
     }
 
     // MARK: Palette
