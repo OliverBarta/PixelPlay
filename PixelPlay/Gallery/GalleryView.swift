@@ -62,6 +62,19 @@ struct GalleryGridView: View {
     }
 
     var body: some View {
+        let screen = gridContent
+            .navigationTitle(folder?.name ?? "Gallery")
+            .toolbar { toolbarContent }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting { selectionBar }
+            }
+        return withDeleteDialogs(withAlerts(withSheets(screen)))
+    }
+
+    // MARK: Body pieces
+    // The body is split into small functions so the compiler can type-check each one quickly.
+
+    private var gridContent: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170, maximum: 240), spacing: 20)],
                       alignment: .leading,
@@ -78,89 +91,119 @@ struct GalleryGridView: View {
             .padding(24)
         }
         .overlay {
-            if isEmpty {
-                ContentUnavailableView {
-                    Label(folder == nil ? "No Drawings Yet" : "This Folder Is Empty", systemImage: "square.grid.3x3")
-                } description: {
-                    Text(folder == nil
-                         ? "Tap Create Drawing to start your first piece."
-                         : "Create a drawing here, or drag drawings onto this folder from the gallery.")
-                } actions: {
-                    Button("Create Drawing") { showCreate = true }
-                        .buttonStyle(.borderedProminent)
+            if isEmpty { emptyState }
+        }
+    }
+
+    private var emptyTitle: String {
+        folder == nil ? "No Drawings Yet" : "This Folder Is Empty"
+    }
+
+    private var emptyMessage: String {
+        if folder == nil {
+            return "Tap Create Drawing to start your first piece."
+        }
+        return "Create a drawing here, or drag drawings onto this folder from the gallery."
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label(emptyTitle, systemImage: "square.grid.3x3")
+        } description: {
+            Text(emptyMessage)
+        } actions: {
+            Button("Create Drawing") { showCreate = true }
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private func openPendingDrawing() {
+        if let drawing = pendingOpen {
+            pendingOpen = nil
+            openDrawing = drawing
+        }
+    }
+
+    private func withSheets<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $showCreate, onDismiss: openPendingDrawing) {
+                CreateDrawingSheet(suggestedName: suggestedName()) { name, width, height, background in
+                    createDrawing(name: name, width: width, height: height, background: background)
                 }
             }
-        }
-        .navigationTitle(folder?.name ?? "Gallery")
-        .toolbar { toolbarContent }
-        .safeAreaInset(edge: .bottom) {
-            if isSelecting { selectionBar }
-        }
-        .sheet(isPresented: $showCreate, onDismiss: {
-            if let drawing = pendingOpen {
-                pendingOpen = nil
-                openDrawing = drawing
+            .fullScreenCover(item: $openDrawing) { drawing in
+                EditorView(drawing: drawing)
             }
-        }) {
-            CreateDrawingSheet(suggestedName: suggestedName()) { name, width, height, background in
-                createDrawing(name: name, width: width, height: height, background: background)
+            .sheet(isPresented: $showSettings) {
+                SettingsView()
             }
-        }
-        .fullScreenCover(item: $openDrawing) { drawing in
-            EditorView(drawing: drawing)
-        }
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-        }
-        .sheet(item: $exportItem) { item in
-            ActivityView(items: [item.url])
-        }
-        .alert("New Folder", isPresented: $showNewFolder) {
-            TextField("Folder name", text: $newFolderName)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") { createFolder() }
-        }
-        .alert("Rename", isPresented: Binding(isPresent: $renaming)) {
-            TextField("Name", text: $renameText)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { applyRename() }
-        }
-        .confirmationDialog("Delete this drawing?",
-                            isPresented: Binding(isPresent: $drawingToDelete),
-                            titleVisibility: .visible,
-                            presenting: drawingToDelete) { drawing in
-            Button("Delete \"\(drawing.name)\"", role: .destructive) {
-                context.delete(drawing)
-                try? context.save()
+            .sheet(item: $exportItem) { item in
+                ActivityView(items: [item.url])
             }
-        } message: { _ in
-            Text("This can't be undone.")
-        }
-        .confirmationDialog("Delete this folder?",
-                            isPresented: Binding(isPresent: $folderToDelete),
-                            titleVisibility: .visible,
-                            presenting: folderToDelete) { f in
-            Button("Delete Folder and Its Drawings", role: .destructive) {
-                deleteFolder(f, deleteDrawings: true)
+    }
+
+    private func withAlerts<Content: View>(_ content: Content) -> some View {
+        content
+            .alert("New Folder", isPresented: $showNewFolder) {
+                TextField("Folder name", text: $newFolderName)
+                Button("Cancel", role: .cancel) {}
+                Button("Create") { createFolder() }
             }
-            Button("Delete Folder, Keep Drawings") {
-                deleteFolder(f, deleteDrawings: false)
+            .alert("Rename", isPresented: Binding(isPresent: $renaming)) {
+                TextField("Name", text: $renameText)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") { applyRename() }
             }
-        } message: { _ in
-            Text("Kept drawings move back to the main gallery.")
-        }
-        .confirmationDialog("Delete \(selectedDrawings.count) drawings?",
-                            isPresented: $confirmBulkDelete,
-                            titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                for drawing in selectedDrawings { context.delete(drawing) }
-                try? context.save()
-                selectedIDs.removeAll()
-                isSelecting = false
+    }
+
+    private func withDeleteDialogs<Content: View>(_ content: Content) -> some View {
+        content
+            .confirmationDialog("Delete this drawing?",
+                                isPresented: Binding(isPresent: $drawingToDelete),
+                                titleVisibility: .visible,
+                                presenting: drawingToDelete) { (drawing: Drawing) in
+                Button("Delete \"\(drawing.name)\"", role: .destructive) {
+                    deleteDrawing(drawing)
+                }
+            } message: { (_: Drawing) in
+                Text("This can't be undone.")
             }
-        } message: {
-            Text("This can't be undone.")
-        }
+            .confirmationDialog("Delete this folder?",
+                                isPresented: Binding(isPresent: $folderToDelete),
+                                titleVisibility: .visible,
+                                presenting: folderToDelete) { (f: Folder) in
+                Button("Delete Folder and Its Drawings", role: .destructive) {
+                    deleteFolder(f, deleteDrawings: true)
+                }
+                Button("Delete Folder, Keep Drawings") {
+                    deleteFolder(f, deleteDrawings: false)
+                }
+            } message: { (_: Folder) in
+                Text("Kept drawings move back to the main gallery.")
+            }
+            .confirmationDialog(bulkDeleteTitle,
+                                isPresented: $confirmBulkDelete,
+                                titleVisibility: .visible) {
+                Button("Delete", role: .destructive) { deleteSelected() }
+            } message: {
+                Text("This can't be undone.")
+            }
+    }
+
+    private var bulkDeleteTitle: String {
+        selectedDrawings.count == 1 ? "Delete 1 drawing?" : "Delete \(selectedDrawings.count) drawings?"
+    }
+
+    private func deleteDrawing(_ drawing: Drawing) {
+        context.delete(drawing)
+        try? context.save()
+    }
+
+    private func deleteSelected() {
+        for drawing in selectedDrawings { context.delete(drawing) }
+        try? context.save()
+        selectedIDs.removeAll()
+        isSelecting = false
     }
 
     // MARK: Toolbar
